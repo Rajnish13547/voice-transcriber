@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interview Transcriber</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.6 system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; }
+  section { border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: 10px; padding: 1rem 1.25rem; margin-bottom: 1rem; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.1rem; margin: 0 0 .5rem; }
+  label { display: block; margin: .6rem 0; }
+  input[type=text] { width: 100%; box-sizing: border-box; padding: .4rem; font: inherit; }
+  select, button { font: inherit; padding: .3rem .7rem; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; background: color-mix(in srgb, currentColor 6%, transparent); padding: .75rem; border-radius: 8px; }
+</style>
+</head>
+<body>
+<h1>Interview Transcriber</h1>
+<p>Everything is processed on this computer. Your recordings are not uploaded anywhere.</p>
+
+<section>
+  <h2>1. Teach it your voice (once)</h2>
+  <p id="enrolled">Checking…</p>
+  <label>A clip of <strong>only you</strong> speaking, ideally 60 seconds or more
+    <input type="file" id="sample" accept="audio/*,video/*"></label>
+  <button id="enroll">Save my voice</button>
+</section>
+
+<section>
+  <h2>2. Transcribe an interview</h2>
+  <label>Recording <input type="file" id="recording" accept="audio/*,video/*"></label>
+  <label>Language
+    <select id="language">
+      <option value="en">English</option>
+      <option value="hi">Hindi</option>
+      <option value="auto">Detect automatically</option>
+    </select></label>
+  <label>Accuracy
+    <select id="model">
+      <option value="turbo">Faster (Whisper large-v3-turbo)</option>
+      <option value="large-v3">Slower (Whisper large-v3, about 3 GB extra download)</option>
+    </select></label>
+  <label>Names and technical terms likely to come up (optional)
+    <input type="text" id="vocab" maxlength="800" placeholder="e.g. company names, tools, your projects"></label>
+  <button id="transcribe">Transcribe</button>
+</section>
+
+<section id="output" hidden>
+  <h2 id="state"></h2>
+  <pre id="log"></pre>
+  <p id="saved"></p>
+  <button id="download" hidden>Download transcript</button>
+  <pre id="transcript" hidden></pre>
+</section>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const buttons = [$("enroll"), $("transcribe")];
+
+async function refreshEnrolled() {
+  const { enrolled } = await (await fetch("/api/status")).json();
+  $("enrolled").textContent = enrolled
+    ? "Your voice is saved. Upload a new clip only if you want to replace it."
+    : "Not saved yet. Without it, the app guesses that whoever talks most is you.";
+}
+
+async function submit(kind, input, params) {
+  const file = input.files[0];
+  if (!file) { alert("Choose a file first."); return; }
+  buttons.forEach((b) => (b.disabled = true));
+  $("output").hidden = false;
+  $("transcript").hidden = $("download").hidden = true;
+  $("log").textContent = $("saved").textContent = "";
+  $("state").textContent = "Uploading…";
+  try {
+    const response = await fetch(`/api/${kind}?${new URLSearchParams(params)}`, {
+      method: "POST",
+      headers: { "X-Transcriber": "1", "X-Filename": encodeURIComponent(file.name) },
+      body: file,
+    });
+    const started = await response.json();
+    if (!response.ok) throw new Error(started.error);
+    await follow(kind, started.id);
+  } catch (error) {
+    $("state").textContent = "Failed: " + error.message;
+  } finally {
+    buttons.forEach((b) => (b.disabled = false));
+    refreshEnrolled();
+  }
+}
+
+async function follow(kind, id) {
+  for (;;) {
+    const response = await fetch(`/api/jobs/${id}`);
+    if (!response.ok) throw new Error("The job was lost. Was the app restarted?");
+    const job = await response.json();
+    $("log").textContent = job.log.join("\n");
+    $("state").textContent = { queued: "Waiting…", running: "Working…", done: "Done", failed: "Failed" }[job.state];
+    if (job.state === "failed") return;
+    if (job.state === "done") {
+      if (kind === "transcribe") {
+        $("saved").textContent = "Saved in " + job.saved_to;
+        $("transcript").textContent = job.transcript;
+        $("transcript").hidden = $("download").hidden = false;
+      }
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+}
+
+$("enroll").onclick = () => submit("enroll", $("sample"), {});
+$("transcribe").onclick = () => submit("transcribe", $("recording"),
+  { language: $("language").value, model: $("model").value, vocab: $("vocab").value });
+$("download").onclick = () => {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([$("transcript").textContent], { type: "text/markdown" }));
+  link.download = "transcript.md";
+  link.click();
+  URL.revokeObjectURL(link.href);
+};
+refreshEnrolled();
+</script>
+</body>
+</html>
